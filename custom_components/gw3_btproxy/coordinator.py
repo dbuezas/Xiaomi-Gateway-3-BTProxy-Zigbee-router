@@ -90,6 +90,7 @@ class GatewayCoordinator(DataUpdateCoordinator[dict]):
                 if await zigbee.zha_uses_chip(self.hass, self.gateway.host):
                     await self._stop_host()  # it would keep the chip's only connection from ZHA
                     raise zigbee.ZigbeeError("ZHA uses this chip as its own radio")
+                await self._ensure_agent(zigbee.ZigbeeError)  # nothing else starts it after a gateway reboot
                 host = await self.gateway.zigbee_host("status")
                 if not host.running or host.version != self.version:
                     # not started since the gateway booted, gave up, or an older version (after an update)
@@ -159,13 +160,18 @@ class GatewayCoordinator(DataUpdateCoordinator[dict]):
         if await zigbee.zha_uses_chip(hass, host):
             raise HomeAssistantError("ZHA uses this chip as its own radio; it cannot also be a router")
         try:
-            tcp = await self.gateway.zigbee_tcp()
+            await self._ensure_agent(HomeAssistantError)
         except GatewayError as err:
             raise HomeAssistantError(f"The gateway does not answer: {err}") from err
-        if not tcp:
-            raise HomeAssistantError(
-                "The gateway's Zigbee chip is not on TCP 8888. Set the Xiaomi Gateway 3 integration's Zigbee mode to ZHA."
-            )
+
+    async def _ensure_agent(self, error: type[Exception]) -> None:
+        """openmiio_agent serves the chip on TCP 8888: start it unless it runs (as the Xiaomi Gateway 3 integration
+        does, which installs it)."""
+        agent = await self.gateway.zigbee_agent()
+        if agent == "missing":
+            raise error("/data/openmiio_agent is missing on the gateway: set up the Xiaomi Gateway 3 integration once")
+        if agent != "up":
+            raise error("openmiio_agent does not serve the gateway's Zigbee chip on TCP 8888")
 
     async def _refuse_zha_coordinator(self, chip: zigbee.Chip, net: zigbee.Network | None) -> None:
         """The chip holds ZHA's own network as coordinator (it once was ZHA's radio). The probe has just brought
@@ -280,10 +286,7 @@ class GatewayCoordinator(DataUpdateCoordinator[dict]):
             backup = await hass.async_add_executor_job(zigbee.newest_backup, zigbee.backup_dir(hass), chip.ieee)
             if backup:
                 await asyncio.wait_for(zigbee.restore(host, backup), 120)
-                message = (
-                    f"The gateway's Zigbee chip has its own network back (from `{backup}`). To use it with "
-                    "Xiaomi's app again, set the Xiaomi Gateway 3 integration's Zigbee mode back to Mi Home."
-                )
+                message = f"The gateway's Zigbee chip has its own network back (from `{backup}`), in Xiaomi's app."
             else:
                 message = (
                     "The gateway's Zigbee chip left the ZHA network. There is no backup of its own network (it had "
@@ -295,6 +298,13 @@ class GatewayCoordinator(DataUpdateCoordinator[dict]):
             if isinstance(err, HomeAssistantError):
                 raise
             raise HomeAssistantError(f"Turning the Zigbee router off failed: {_reason(err)}. Try again.") from err
+        # openmiio_agent stopped Xiaomi's Zigbee app when the chip was first used over TCP: its restart starts it again
+        try:
+            agent = await self.gateway.zigbee_agent(restart=True)
+        except GatewayError as err:
+            agent = repr(err)
+        if agent != "up":
+            _LOGGER.warning("openmiio_agent after its restart: %s; restart the gateway for Xiaomi's Zigbee app", agent)
         persistent_notification.async_create(hass, message, title="Gateway Zigbee router off", notification_id="gw3_btproxy_zigbee_off")
         self._router_left, self._router_fails, self._router_state = False, 0, ROUTER_OFF
         self._set_option(False)

@@ -151,9 +151,12 @@ class Gateway:
         lines = out.strip().splitlines()
         return HostStatus.parse(lines[-1] if lines else "")
 
-    async def zigbee_tcp(self) -> bool:
-        """openmiio_agent serves the Zigbee chip on TCP 8888 (Xiaomi Gateway 3 integration in ZHA mode)."""
-        return ":8888 " in await self.run("netstat -tln | grep :8888")
+    async def zigbee_agent(self, restart: bool = False) -> str:
+        """Start openmiio_agent unless it runs (restart: restart it, which starts Xiaomi's Zigbee app again): it serves
+        the Zigbee chip on TCP 8888. "up", "missing" or "down"."""
+        out = await self.run(f"sh {GW_DIR}/gw3-zigbee.sh agent{' restart' if restart else ''}", timeout=40)
+        lines = out.strip().splitlines()
+        return lines[-1].removeprefix("agent ") if lines and lines[-1].startswith("agent ") else "down"
 
     async def install(self) -> bool:
         """Copy the bundled files to the gateway when they differ. Returns True when something changed."""

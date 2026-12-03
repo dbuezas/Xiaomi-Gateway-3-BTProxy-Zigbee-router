@@ -17,13 +17,15 @@ Both are optional and independent.
 ## Requirements
 
 - Xiaomi Gateway 3 (ZNDMWG03LM) set up with the
-  [Xiaomi Gateway 3 integration](https://github.com/AlexxIT/XiaomiGateway3), which opens telnet on it.
+  [Xiaomi Gateway 3 integration](https://github.com/AlexxIT/XiaomiGateway3), which opens telnet on it and installs
+  `openmiio_agent` (it serves the Zigbee chip to the router). With the boot hook (below) installed, that integration
+  can be disabled afterwards: the hook keeps telnet open, and this integration starts `openmiio_agent` itself.
   Only this model (`lumi.gateway.mgl03`): the integration refuses other gateways, because their
   Bluetooth chip, reset pin and boot scripts may differ and installing could harm them.
 - One of the gateway firmwares in the table below. The integration refuses any other one, and the switch script
   on the gateway does not start the proxy on any other one either (for example after a firmware update).
-- For the Zigbee router: ZHA with its own coordinator, and the Xiaomi Gateway 3 integration's Zigbee
-  mode set to **ZHA**. Devices paired to the gateway's own Zigbee network then need re-pairing to ZHA.
+- For the Zigbee router: ZHA with its own coordinator. Devices paired to the gateway's own Zigbee network then need
+  re-pairing to ZHA.
 - The gateway must reach Home Assistant on a TCP port: to install, Home Assistant serves the files from a
   short-lived HTTP server on a random port and the gateway downloads them. Fine for Home Assistant OS and host
   networking; with Docker bridge networking or a host firewall, the install keeps failing ("download ... failed").
@@ -79,8 +81,8 @@ and with ZHA's.
 Before the chip first joins ZHA, switching the Zigbee router on saves a backup of the gateway's own Zigbee network
 (zigpy open coordinator format, with the network key and the device list) to `/config/.storage/gw3_btproxy/`.
 The backup is read back and checked (same chip, same network, a network key) before anything else happens; if it
-fails, the chip does not join. Switching it off leaves ZHA and writes the newest backup of that chip back into it.
-Then set the Xiaomi Gateway 3 integration's Zigbee mode back to Mi Home. If your config folder is in git, ignore that
+fails, the chip does not join. Switching it off leaves ZHA, writes the newest backup of that chip back into it and
+restarts `openmiio_agent`, which starts Xiaomi's Zigbee app again. If your config folder is in git, ignore that
 folder: the backups hold the network key (the files are readable by their owner only).
 
 Safety checks: the switch refuses when ZHA uses this chip as its own radio, and does nothing when it is already
@@ -104,7 +106,7 @@ firmware; a contributor tested it on 1.5.7_0001 with EmberZNet 7.5.0.
 Updating the gateway firmware also flashes the Bluetooth chip. Not supported: everything before 1.5.4 (another
 watchdog and chip reset, and no hardware flow control: the gateway loses Bluetooth bytes; version 0.4.0 of this
 integration still supports 1.5.0_0026, 1.5.0_0102 and 1.5.1_0032), and 1.5.5, 1.5.6 (I could not get them to
-test). AlexxIT's integration lists 1.5.7 as untested; on my gateway it worked, including Zigbee in ZHA mode.
+test). AlexxIT's integration lists 1.5.7 as untested; on my gateway it worked, including the Zigbee router.
 
 On a firmware that is not in the list (also after a firmware update), the integration does not load, so its
 switches are gone, and the script does not start the proxy (Xiaomi's app keeps the Bluetooth chip). So before
@@ -116,8 +118,8 @@ If it is too late for that, by hand, over telnet:
   it also keeps telnet open).
 - Zigbee: the chip stays a router in your ZHA network. Remove the gateway from ZHA's devices. Its own network is
   not restored by that: it is in the backup in `/config/.storage/gw3_btproxy/` (restore it with zigpy-cli, or
-  install a tested firmware and use the switch); then set the Xiaomi Gateway 3 integration's Zigbee mode back to
-  Mi Home. Without that, the gateway's own Zigbee devices need pairing again.
+  install a tested firmware and use the switch); then restart the gateway, so Xiaomi's Zigbee app runs again.
+  Without the backup, the gateway's own Zigbee devices need pairing again.
 
 ### Xiaomi Bluetooth sensors
 
@@ -168,8 +170,11 @@ To undo, delete `/data/scripts/startup.sh`.
 
 ### Zigbee
 
-In ZHA mode, openmiio_agent serves the gateway's Zigbee chip (EmberZNet NCP: stock 6.6.2 with EZSP 7, or a 7.x
-update with EZSP up to 13) on TCP port 8888, one connection at a time. Every connection resets the chip. The chip
+openmiio_agent serves the gateway's Zigbee chip (EmberZNet NCP: stock 6.6.2 with EZSP 7, or a 7.x update with EZSP
+up to 13) on TCP port 8888, one connection at a time. The integration starts it, with the Xiaomi Gateway 3
+integration's command, whenever the router is on and it does not run (after a gateway reboot only that integration would start it).
+It starts Xiaomi's Zigbee app, and stops that app for good at the first connection; only its restart brings the app
+back. Every connection resets the chip. The chip
 keeps its network across resets, but like every NCP it only brings it up when a host calls `networkInit`, with
 stack profile 2 and security level 5 set first (otherwise it answers NOT_JOINED). Two programs talk to it:
 
@@ -179,13 +184,13 @@ stack profile 2 and security level 5 set first (otherwise it answers NOT_JOINED)
   for it). It first checks that the chip
   is a router in ZHA's network (the integration passes the extended PAN ID, PAN ID and channel); otherwise it resets
   the chip and gives up. When its connection drops (openmiio_agent restarted), it connects again by itself. It uses
-  about 3.3 MB of RAM. `gateway/gw3-zigbee.sh start|stop|status` runs it; its log goes to syslog (`<ZB>`).
+  about 3.3 MB of RAM. `gateway/gw3-zigbee.sh start|stop|status` runs it (`agent` starts openmiio_agent); its log goes to syslog (`<ZB>`).
 - **The integration**, with `bellows` (the library ZHA uses for these chips), to join, leave, back up and restore.
   It stops the host first. Joining uses the well-known default trust center link key (`ZigBeeAlliance09`), as ZHA
   expects.
 
-While nobody is connected, the chip keeps routing. After a gateway reboot the integration starts the host again
-within ~2 minutes (it needs Home Assistant and telnet for that).
+While nobody is connected, the chip keeps routing. After a gateway reboot the integration starts openmiio_agent and
+the host again within ~2 minutes (it needs Home Assistant and telnet for that).
 
 After a reset the stock chip has few packet buffers: the messages it sends are garbled after their first 11 bytes
 until a host sets `CONFIG_PACKET_BUFFER_COUNT` to 0xFF (all free memory), as bellows does. The host and the
