@@ -16,10 +16,11 @@ Both are optional and independent.
 
 ## Requirements
 
-- Xiaomi Gateway 3 (ZNDMWG03LM) set up with the
+- Xiaomi Gateway 3 (ZNDMWG03LM) set up once with the
   [Xiaomi Gateway 3 integration](https://github.com/AlexxIT/XiaomiGateway3), which opens telnet on it and installs
-  `openmiio_agent` (it serves the Zigbee chip to the router). With the boot hook (below) installed, that integration
-  can be disabled afterwards: the hook keeps telnet open, and this integration starts `openmiio_agent` itself.
+  `openmiio_agent` (it serves the Zigbee chip to the router). After this integration is set up, that one can be
+  disabled or removed: this integration installs a boot hook that keeps telnet open, and starts `openmiio_agent`
+  itself.
   Only this model (`lumi.gateway.mgl03`): the integration refuses other gateways, because their
   Bluetooth chip, reset pin and boot scripts may differ and installing could harm them.
 - One of the gateway firmwares in the table below. The integration refuses any other one, and the switch script
@@ -38,7 +39,8 @@ Both are optional and independent.
 3. [![Add the integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=gw3_btproxy)
    Enter the gateway's IP address (it is suggested if the Xiaomi Gateway 3 integration is set up).
 
-The integration copies the proxy and its two scripts to the gateway's `/data` and keeps them up to date.
+The integration copies the proxy and its two scripts to the gateway's `/data`, and its boot hook to
+`/data/scripts/startup.sh` (see [Boot hook](#boot-hook)), and keeps them up to date.
 
 ## Use
 
@@ -143,36 +145,28 @@ Its source, build, options and what I found about the chip are in [`btproxy/`](b
 `gateway/gw3-btproxy.sh on|off|restore|restart|status` switches between the two apps on the gateway; the mode is
 saved in `/data/gw3-btproxy.mode`.
 
-### Optional: start the proxy on the gateway's own boot
-
-Without this, the integration restores proxy mode within ~2 minutes after a gateway reboot (it needs
-Home Assistant and telnet). With it, the gateway restores it by itself.
+### Boot hook
 
 `/etc/init.d/rcS` runs `/data/scripts/startup.sh` **instead of** the stock `startup.sh` when that file is
-executable. `gateway/startup.sh` therefore runs the stock `startup.sh` first, then runs
-`gw3-btproxy.sh restore` in the background after 60 s. With the hook installed, the integration's poll
-only reads the state. The hook also starts `telnetd` (after turning the tty back on, which the stock startup
-turns off, as the Xiaomi Gateway 3 integration's own telnet command does), so telnet stays reachable whatever
-the firmware's own way of opening it does. Tested on every firmware in the table above. A broken hook could
-keep the gateway from booting
-normally, so install it carefully:
+executable. The hook (`gateway/startup.sh`) therefore runs the stock `startup.sh` first. Then it starts `telnetd`
+(after turning the tty back on, which the stock startup turns off, as the Xiaomi Gateway 3 integration's own telnet
+command does), so telnet stays reachable after every reboot without any other integration, and after 60 s it runs
+`gw3-btproxy.sh restore` in the background, so the gateway restores the Bluetooth mode by itself. Tested on every
+firmware in the table above.
 
-0. Check first: `grep -n scripts /etc/init.d/rcS` shows the `CUSTOM_STARTUP=/data/scripts/startup.sh` line, and
-   `/data/scripts/startup.sh` does not exist yet (if it does, merge the `restore` line into it instead).
-1. Write it as `/data/scripts/startup.sh.new` (not executable yet; `mkdir -p /data/scripts` first). The gateway
-   has no scp: serve the file from your computer (`python3 -m http.server` in `gateway/`) and run
-   `wget -O /data/scripts/startup.sh.new http://<your computer>:8000/startup.sh` on the gateway.
-2. Check it on the gateway: `sh -n`, the checksum matches this file, the first line is `#!/bin/sh`, no
-   CR line endings.
-3. Only then: `chmod 755 /data/scripts/startup.sh.new && mv /data/scripts/startup.sh.new /data/scripts/startup.sh`.
+A broken hook could keep the gateway from booting normally, so the integration installs it carefully: only when
+`rcS` has the `CUSTOM_STARTUP=/data/scripts/startup.sh` line, written as `startup.sh.new` first, checked (`sh -n`
+and its md5), and only then made executable and moved in. It replaces an older version of itself, but never a
+`startup.sh` it did not write: if you have your own, add the hook's lines to it by hand.
 
-To undo, delete `/data/scripts/startup.sh`.
+To undo, delete `/data/scripts/startup.sh` (the integration installs it again while it is set up).
 
 ### Zigbee
 
 openmiio_agent serves the gateway's Zigbee chip (EmberZNet NCP: stock 6.6.2 with EZSP 7, or a 7.x update with EZSP
 up to 13) on TCP port 8888, one connection at a time. The integration starts it, with the Xiaomi Gateway 3
-integration's command, whenever the router is on and it does not run (after a gateway reboot only that integration would start it).
+integration's command, whenever the router is on and it does not run (after a gateway reboot only that integration
+would start it).
 It starts Xiaomi's Zigbee app, and stops that app for good at the first connection; only its restart brings the app
 back. Every connection resets the chip. The chip
 keeps its network across resets, but like every NCP it only brings it up when a host calls `networkInit`, with
@@ -184,7 +178,8 @@ stack profile 2 and security level 5 set first (otherwise it answers NOT_JOINED)
   for it). It first checks that the chip
   is a router in ZHA's network (the integration passes the extended PAN ID, PAN ID and channel); otherwise it resets
   the chip and gives up. When its connection drops (openmiio_agent restarted), it connects again by itself. It uses
-  about 3.3 MB of RAM. `gateway/gw3-zigbee.sh start|stop|status` runs it (`agent` starts openmiio_agent); its log goes to syslog (`<ZB>`).
+  about 3.3 MB of RAM. `gateway/gw3-zigbee.sh start|stop|status` runs it (`agent` starts openmiio_agent); its log
+  goes to syslog (`<ZB>`).
 - **The integration**, with `bellows` (the library ZHA uses for these chips), to join, leave, back up and restore.
   It stops the host first. Joining uses the well-known default trust center link key (`ZigBeeAlliance09`), as ZHA
   expects.

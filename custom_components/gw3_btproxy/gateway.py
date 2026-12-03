@@ -12,7 +12,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from .const import GW_DIR, GW_FILES, SUPPORTED_FIRMWARES, SUPPORTED_MODELS
+from .const import GW_DIR, GW_FILES, HOOK, HOOK_MARK, HOOK_PATH, SUPPORTED_FIRMWARES, SUPPORTED_MODELS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -159,7 +159,7 @@ class Gateway:
         return lines[-1].removeprefix("agent ") if lines and lines[-1].startswith("agent ") else "down"
 
     async def install(self) -> bool:
-        """Copy the bundled files to the gateway when they differ. Returns True when something changed."""
+        """Copy the bundled files and the boot hook to the gateway when they differ. True when something changed."""
         await self.check_model()  # never install on hardware this was not tested on
         local = await asyncio.get_running_loop().run_in_executor(None, _local_md5s)
         # chmod first: a file that was replaced but not made executable (interrupted install) is repaired here
@@ -167,25 +167,73 @@ class Gateway:
         out = await self.run(f"cd {GW_DIR} && chmod +x {files} 2>/dev/null; md5sum {files} 2>/dev/null")
         remote = {line.split()[1]: line.split()[0] for line in out.splitlines() if len(line.split()) == 2}
         stale = [name for name in GW_FILES if remote.get(name) != local[name]]
-        if not stale:
+        hook = await self._hook_stale(local[HOOK])
+        if not stale and not hook:
             return False
-        _LOGGER.info("Installing %s on gateway %s", ", ".join(stale), self.host)
         async with _FileServer(self.host) as url:
-            for name in stale:
+            if stale:
+                await self._install_files(url, stale, local)
+            if hook:
+                await self._install_hook(url, local[HOOK])
+        return True
+
+    async def _hook_stale(self, md5: str) -> bool:
+        """Whether the boot hook is missing or an older version of it. Someone else's hook is left alone."""
+        out = await self.run(
+            f"grep -q '^CUSTOM_STARTUP={HOOK_PATH}$' /etc/init.d/rcS && echo rcS; "
+            f"[ -e {HOOK_PATH} ] && {{ md5sum {HOOK_PATH}; grep -q '{HOOK_MARK}' {HOOK_PATH} && echo ours; }}"
+        )
+        words = out.split()
+        if "rcS" not in words:
+            _LOGGER.warning("Gateway %s: /etc/init.d/rcS runs no %s; the boot hook is not installed", self.host, HOOK_PATH)
+            return False
+        if md5 in words:
+            return False
+        if HOOK_PATH in words and "ours" not in words:
+            _LOGGER.warning(
+                "Gateway %s: %s is not this integration's boot hook; it is left alone. Without the hook, telnet and "
+                "the Bluetooth proxy do not come back by themselves after a gateway reboot",
+                self.host,
+                HOOK_PATH,
+            )
+            return False
+        return True
+
+    async def _install_hook(self, url: str, md5: str) -> None:
+        """A broken hook could keep the gateway from booting normally: it is written next to its place, checked
+        (complete, and valid sh), and only then made executable and moved in, which is atomic."""
+        _LOGGER.info("Installing the boot hook %s on gateway %s", HOOK_PATH, self.host)
+        new = f"{HOOK_PATH}.new"
+        try:
+            out = await self.run(
+                f"mkdir -p {HOOK_PATH.rsplit('/', 1)[0]} && rm -f {new}; wget -q -O {new} {url}/{HOOK} && "
+                f"sh -n {new} && md5sum {new}",
+                timeout=60,
+            )
+        except GatewayError:
+            out = ""
+        if md5 not in out:
+            await self.run(f"rm -f {new}")
+            raise GatewayError(f"download of the boot hook failed: {out!r}")
+        await self.run(f"chmod 755 {new} && mv {new} {HOOK_PATH}")
+
+    async def _install_files(self, url: str, stale: list[str], local: dict[str, str]) -> None:
+        _LOGGER.info("Installing %s on gateway %s", ", ".join(stale), self.host)
+        for name in stale:
+            try:
+                out = await self.run(
+                    f"rm -f {GW_DIR}/{name}.new; wget -q -O {GW_DIR}/{name}.new {url}/{name} && "
+                    f"chmod +x {GW_DIR}/{name}.new && md5sum {GW_DIR}/{name}.new",
+                    timeout=120,
+                )
+            except GatewayError:
+                out = ""
+            if local[name] not in out:
                 try:
-                    out = await self.run(
-                        f"rm -f {GW_DIR}/{name}.new; wget -q -O {GW_DIR}/{name}.new {url}/{name} && "
-                        f"chmod +x {GW_DIR}/{name}.new && md5sum {GW_DIR}/{name}.new",
-                        timeout=120,
-                    )
+                    await self.run(f"rm -f {GW_DIR}/{name}.new")
                 except GatewayError:
-                    out = ""
-                if local[name] not in out:
-                    try:
-                        await self.run(f"rm -f {GW_DIR}/{name}.new")
-                    except GatewayError:
-                        pass
-                    raise GatewayError(f"download of {name} failed: {out!r}")
+                    pass
+                raise GatewayError(f"download of {name} failed: {out!r}")
         mv = " && ".join(f"mv {GW_DIR}/{n}.new {GW_DIR}/{n}" for n in stale)  # already executable
         if "gw3-btproxy" in stale and await self.bt_mode("status"):
             # The running proxy is replaced: move the files in (it keeps running from the old one), then restart it
@@ -195,11 +243,10 @@ class Gateway:
             await self.run(f"{{ (trap '' HUP; {mv} && sh {GW_DIR}/gw3-btproxy.sh restart) </dev/null >/dev/null 2>&1 & }}")
         else:
             await self.run(mv)
-        return True
 
 
 def _local_md5s() -> dict[str, str]:
-    return {name: hashlib.md5((BIN_DIR / name).read_bytes()).hexdigest() for name in GW_FILES}
+    return {name: hashlib.md5((BIN_DIR / name).read_bytes()).hexdigest() for name in (*GW_FILES, HOOK)}
 
 
 class _FileServer:
@@ -227,7 +274,7 @@ class _FileServer:
     @staticmethod
     async def _serve(request: web.Request) -> web.StreamResponse:
         name = request.match_info["name"]
-        if name not in GW_FILES:
+        if name not in (*GW_FILES, HOOK):
             raise web.HTTPNotFound
         return web.FileResponse(BIN_DIR / name)
 
