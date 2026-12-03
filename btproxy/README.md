@@ -36,11 +36,12 @@ this binary on the gateway and switches between it and Xiaomi's own Bluetooth ap
 It builds `gw3-btproxy-mipsle` for the gateway (MIPS32 little endian, soft float) and `gw3-btproxy` for this
 machine, and copies the gateway binary and `../gateway/gw3-btproxy.sh` into `../custom_components/gw3_btproxy/bin/`.
 
-The build is reproducible: with the Go version in `go.mod` (1.26.2), it produces exactly the binary bundled in
-the integration, so you can check that binary against this source:
+The build is reproducible: it uses the Go version in `go.mod` (1.26.2; Go downloads it when this machine has
+another one) and produces exactly the binary bundled in the integration, so you can check that binary against this
+source (the build overwrites the bundled copy, so compare with the committed one):
 
 ```sh
-./build.sh && md5sum gw3-btproxy-mipsle ../custom_components/gw3_btproxy/bin/gw3-btproxy
+./build.sh && git diff --quiet -- ../custom_components/gw3_btproxy/bin/gw3-btproxy && echo same
 ```
 
 The version reported to Home Assistant comes from the integration's `manifest.json`.

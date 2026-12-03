@@ -4,6 +4,8 @@
 # The build is reproducible (no timestamps), so the gateway only gets a new binary when the code changes.
 set -e
 cd "$(dirname "$0")"
+# the Go version in go.mod, also when this machine has a newer one (Go never switches to an older one by itself)
+export GOTOOLCHAIN="go$(sed -n 's/^go //p' go.mod)"
 VERSION=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' ../custom_components/gw3_btproxy/manifest.json)
 LDFLAGS="-s -w -buildid= -X main.version=$VERSION"
 GOOS=linux GOARCH=mipsle GOMIPS=softfloat CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags "$LDFLAGS" -o gw3-btproxy-mipsle .
