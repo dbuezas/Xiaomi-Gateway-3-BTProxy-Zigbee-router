@@ -89,10 +89,11 @@ trap cleanup EXIT
 trap "exit 1" INT TERM
 
 # up: the proxy has set the chip up and listens for Home Assistant (port 6053). Init can take ~12 s (hello retries,
-# a reset, the boot event); a proxy that cannot talk to the chip exits during it.
+# a reset, the boot event), more on a cold start; a proxy that cannot talk to the chip exits during it. A slow but
+# healthy start must not be cut off: the next try resets the chip again.
 wait_up() {
 	i=0
-	while [ $i -lt 15 ]; do
+	while [ $i -lt 30 ]; do
 		[ -n "$(proxy_pid)" ] || return 1
 		netstat -tln 2>/dev/null | grep -q ":6053 " && return 0
 		sleep 1
@@ -162,7 +163,7 @@ on | off | restore | restart | status) ;;
 esac
 
 # A run holds the lock up to ~3 min (the boot restore: up to 60 s for the watchdog, then 3 tries); status never waits.
-# 90 s of waiting plus this run's own 3 tries (~3 x 20 s) stays under Home Assistant's 270 s.
+# 90 s of waiting plus this run's own 3 tries (at most ~3 x 35 s) stays under Home Assistant's 270 s.
 WAIT=90
 [ "$1" = status ] && WAIT=0
 if lock $WAIT; then

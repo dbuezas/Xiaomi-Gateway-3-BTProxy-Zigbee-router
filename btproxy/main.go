@@ -35,7 +35,7 @@ func main() {
 	serialPath := flag.String("serial", "/dev/ttyS1", "BT chip UART")
 	tcpAddr := flag.String("tcp", "", "use a TCP bridge to the UART instead (host:port), for development")
 	listen := flag.String("listen", ":6053", "ESPHome API listen address")
-	name := flag.String("name", "gw3-btproxy", "device name (hostname style)")
+	name := flag.String("name", "", "device name (hostname style; default: gw3-btproxy- and the end of the chip address)")
 	friendly := flag.String("friendly-name", "Gateway BT Proxy", "friendly name")
 	mac := flag.String("mac", "", "MAC address reported to Home Assistant (default: derived from the chip address)")
 	maxConn := flag.Int("max-conn", 2, "simultaneous connections (the chip allows 2)")
@@ -66,6 +66,11 @@ func main() {
 	go p.Run()
 	if err := p.Init(); err != nil {
 		log.Fatalf("chip init: %v", err)
+	}
+	if srv.info.Name == "" {
+		// Home Assistant's ESPHome integration needs a different name for each device, so two gateways must not
+		// share one: like ESPHome's name_add_mac_suffix, the last 3 bytes of the chip address.
+		srv.info.Name = fmt.Sprintf("gw3-btproxy-%06x", p.btAddr.Load()&0xFFFFFF)
 	}
 	srv.info.MAC = *mac
 	if srv.info.MAC == "" {

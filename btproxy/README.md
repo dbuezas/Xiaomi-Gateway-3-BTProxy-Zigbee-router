@@ -53,7 +53,7 @@ The version reported to Home Assistant comes from the integration's `manifest.js
 | `-serial` | `/dev/ttyS1` | the chip's UART |
 | `-tcp host:port` | | use a TCP bridge to the UART instead (development) |
 | `-listen` | `:6053` | ESPHome API address |
-| `-name`, `-friendly-name` | `gw3-btproxy`, `Gateway BT Proxy` | names shown in Home Assistant |
+| `-name`, `-friendly-name` | `gw3-btproxy-` and the last 6 hex digits of the chip address, `Gateway BT Proxy` | names shown in Home Assistant (the name must differ per device) |
 | `-mac` | from the chip address | MAC reported to Home Assistant |
 | `-max-conn` | `2` | simultaneous connections (the chip allows 2) |
 | `-active` | off | active scanning (Home Assistant can also switch it) |
