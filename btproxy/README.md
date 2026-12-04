@@ -64,7 +64,8 @@ The version reported to Home Assistant comes from the integration's `manifest.js
 ## Zigbee router host
 
 `gw3-btproxy zigbee` is a second mode of the same binary: the host of the gateway's Zigbee chip while it is a
-router in ZHA (the main README explains why). `../gateway/gw3-zigbee.sh` starts and stops it.
+router in ZHA ([`HOW_IT_WORKS.md`](../HOW_IT_WORKS.md#zigbee) explains why). `../gateway/gw3-zigbee.sh` starts
+and stops it.
 
 | Flag | Default | |
 | --- | --- | --- |
